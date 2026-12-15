@@ -11,6 +11,16 @@ export const SAY_EXTENSION = {
 } as const;
 
 /**
+ * Why Raycast couldn't launch Say, read from its launchCommand error: "Command not found: …" when
+ * Say isn't installed, "No enabled command: …" when it's installed but disabled.
+ */
+export function sayUnavailable(errorMessage: string): "not-installed" | "disabled" | undefined {
+  if (errorMessage.startsWith("Command not found")) return "not-installed";
+  if (errorMessage.startsWith("No enabled command")) return "disabled";
+  return undefined;
+}
+
+/**
  * What Say reads: the title as written, then the article's text, one block per paragraph, heading,
  * list item or table row. Read from the rendered article rather than by stripping syntax, so a
  * voice never reads out a pipe, a tilde or a URL: code blocks, scripts and images are skipped,

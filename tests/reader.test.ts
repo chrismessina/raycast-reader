@@ -45,7 +45,7 @@ import {
 } from "../src/utils/markdown-source";
 import { detectPaywall } from "../src/utils/paywall-detector";
 import { tryBypassPaywall } from "../src/utils/paywall-hopper";
-import { isSayRunning, readAloudText, SAY_EXTENSION } from "../src/utils/read-aloud";
+import { isSayRunning, readAloudText, SAY_EXTENSION, sayUnavailable } from "../src/utils/read-aloud";
 import { parseArticle } from "../src/utils/readability";
 import { runExclusive } from "../src/utils/run-exclusive";
 import { regenerateNeedsRevalidate } from "../src/utils/summarizer";
@@ -3037,6 +3037,12 @@ describe("read aloud", () => {
     assert.ok(!isSayRunning(`/usr/bin/osascript -l JavaScript ${say} --voices`));
     assert.ok(!isSayRunning("/usr/bin/osascript -l JavaScript /tmp/other.js --speak"));
     assert.ok(!isSayRunning("/usr/bin/grep say\n/Applications/Essay.app/Contents/MacOS/Essay\nsayd"));
+  });
+
+  it("tells a missing Say from a disabled one by Raycast's launch error, and passes other errors through", () => {
+    assert.equal(sayUnavailable("Command not found: typeToSay in say"), "not-installed");
+    assert.equal(sayUnavailable("No enabled command: litomore/say"), "disabled");
+    assert.equal(sayUnavailable("Something else went wrong"), undefined);
   });
 
   it("lists Say in crossExtensions, without which crossLaunchCommand silently does nothing", () => {
