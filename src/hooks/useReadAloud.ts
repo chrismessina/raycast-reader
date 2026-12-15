@@ -1,4 +1,5 @@
 import { execFile } from "child_process";
+import { getErrorMessage } from "@chrismessina/raycast-kit/errors";
 import { showError } from "@chrismessina/raycast-kit/toast";
 import { crossLaunchCommand } from "raycast-cross-extension";
 import { useEffect, useState } from "react";
@@ -101,9 +102,12 @@ export function useReadAloud(title: string, bodyMarkdown: string) {
       if (isMacOS) setStarting(true);
       else setSpeaking(true);
     } catch (error) {
-      // launchCommand throws when Say isn't installed, so offer the Store page.
+      // launchCommand throws "Command not found: typeToSay in say" when Say isn't installed: name
+      // the extension as the Store lists it, and offer its Store page. Other errors keep their text.
+      const notInstalled = getErrorMessage(error).startsWith("Command not found");
       await showError(error, {
         title: "Couldn't Start Read Aloud",
+        message: notInstalled ? "Required extension 'Say - Text to Speech' not installed" : undefined,
         action: {
           title: "Install Say",
           onAction: () => open(`raycast://extensions/${SAY_EXTENSION.owner}/${SAY_EXTENSION.name}`),

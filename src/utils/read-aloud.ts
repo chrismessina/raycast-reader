@@ -146,7 +146,7 @@ const BLOCK_TAGS = new Set([
   "UL",
 ]);
 
-const URL_LIKE = /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|mailto:)/i;
+const URL_LIKE = /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|mailto:)\S*$/i;
 
 const tagOf = (node: Node) => (node as Element).tagName.toUpperCase();
 
@@ -156,19 +156,21 @@ const childrenForStack = (node: Node) => Array.from(node.childNodes).reverse();
 const childrenOf = (node: Node) => Array.from(node.childNodes);
 
 /**
- * A link reads as its text, and a bare URL (or a link with no text) as "a link". The label is
- * judged whole, even inside code. Each link restarts inlineText, so recursion depth is the depth of
- * nested links: thousands of them, which no article has, would exhaust the stack.
+ * Whether a link reads as "a link": it is empty, or its children are all text (an "&amp;" splits a
+ * URL into several text nodes) that together hold one URL. Judged from the link's own children,
+ * never its flattened descendants, so a link wrapping blocks is read through like any element, and
+ * no link rescans what is inside it. A URL wrapped in formatting, such as [*https://x*](u), is read
+ * as written, and a link holding only an image is silent.
  */
-function linkText(link: Node): string {
-  const label = linkLabel(link);
-  return isUrlLabel(label) ? "a link" : label;
+function isUrlLink(link: Node): boolean {
+  const children = childrenOf(link);
+  if (!children.every((child) => child.nodeType === 3)) return false;
+  const label = children
+    .map((child) => child.nodeValue ?? "")
+    .join("")
+    .trim();
+  return !label || URL_LIKE.test(label);
 }
-
-const linkLabel = (link: Node) => inlineText(childrenOf(link)).trim();
-
-/** Whether a link's whole label is a URL, or empty, so it reads as "a link". */
-const isUrlLabel = (label: string) => !label || URL_LIKE.test(label);
 
 /**
  * The spoken text of an inline run, such as a link or a table cell. Iterative, so deeply nested
@@ -177,19 +179,27 @@ const isUrlLabel = (label: string) => !label || URL_LIKE.test(label);
  */
 function inlineText(nodes: Node[]): string {
   let text = "";
-  const stack = nodes.toReversed();
+  // A string on the stack is text to append: the space that closes a block element.
+  const stack: (Node | string)[] = nodes.toReversed();
   while (stack.length) {
     const node = stack.pop()!;
-    if (node.nodeType === 3) {
-      text += node.nodeValue ?? "";
+    if (typeof node === "string" || node.nodeType === 3) {
+      text += typeof node === "string" ? node : (node.nodeValue ?? "");
       continue;
     }
     if (node.nodeType !== 1) continue; // comments
     const tag = tagOf(node);
     if (SILENT_TAGS.has(tag)) continue;
-    if (tag === "A") text += linkText(node);
+    if (tag === "A" && isUrlLink(node)) text += "a link";
     else if (tag === "BR") text += "\n";
-    else for (const child of childrenForStack(node)) stack.push(child);
+    else {
+      // Blocks in a run, such as paragraphs in a table cell, stay separate words.
+      if (BLOCK_TAGS.has(tag)) {
+        text += " ";
+        stack.push(" ");
+      }
+      for (const child of childrenForStack(node)) stack.push(child);
+    }
   }
   return text;
 }
@@ -233,11 +243,9 @@ function speakBlocks(markdown: string): string[] {
     }
     const tag = tagOf(node);
     if (SILENT_TAGS.has(tag)) continue;
-    if (tag === "A" && !isUrlLabel(linkLabel(node))) {
-      // A link reads as its contents, walked like any element so paragraphs and table rows a
-      // link wraps stay apart.
-      for (const child of childrenForStack(node)) stack.push({ node: child });
-    } else if (tag === "A" || tag === "BR" || tag === "CODE") {
+    // Any other link falls through to the last branch and is read as its contents, so paragraphs
+    // and table rows a link wraps stay apart.
+    if ((tag === "A" && isUrlLink(node)) || tag === "BR" || tag === "CODE") {
       current += inlineText([node]);
     } else if (tag === "TR") {
       flush();

@@ -2964,6 +2964,23 @@ describe("read aloud", () => {
     const shallow = timeNested(10);
     const deeper = timeNested(20);
     assert.ok(deeper < Math.max(shallow, 1) * 20, `2x the nesting took ${(deeper / shallow).toFixed(1)}x the time`);
+
+    // Every enclosing link rescanned its descendants' labels: quadratic in depth times width.
+    const wide = (depth: number, width: number) =>
+      `<p>${'<a href="/x">'.repeat(depth)}${"<span>word </span>".repeat(width)}${"</a>".repeat(depth)}</p>`;
+    const timeWide = (depth: number, width: number) => {
+      const start = performance.now();
+      readAloudText("T", wide(depth, width));
+      return performance.now() - start;
+    };
+    timeWide(50, 2000); // warm up
+    const narrow = timeWide(50, 2000);
+    const broad = timeWide(200, 8000);
+    assert.ok(broad < Math.max(narrow, 1) * 8, `4x the input took ${(broad / narrow).toFixed(1)}x the time`);
+
+    // Thousands of nested links: each label used to restart the walk recursively.
+    const manyLinks = `<p>${'<a href="/x">'.repeat(5000)}word${"</a>".repeat(5000)}</p>`;
+    assert.equal(readAloudText("T", manyLinks), "T\n\nword");
   });
 
   it("keeps reading past a stray </body> or </html> in the article", () => {
@@ -2978,6 +2995,28 @@ describe("read aloud", () => {
       '<a href="/story">\n\nFirst paragraph.\n\nSecond paragraph.\n\n| A | B |\n| - | - |\n| C | D |\n\n</a>',
     );
     assert.equal(text, "T\n\nFirst paragraph.\n\nSecond paragraph.\n\nA, B\n\nC, D");
+    // "&amp;" splits a URL label into several text nodes; it still reads as "a link".
+    assert.equal(
+      readAloudText("T", "See <https://example.com?a=1&b=2> and [https://x.com?a&b](https://x.com)."),
+      "T\n\nSee a link and a link.",
+    );
+
+    // Blocks inside a table cell stay separate words.
+    assert.equal(
+      readAloudText("T", "<table><tr><td><p>First</p><p>Second</p>after</td><td>Third</td></tr></table>"),
+      "T\n\nFirst Second after, Third",
+    );
+
+    // A link wrapping blocks is read through, even when its first block is a URL.
+    assert.equal(
+      readAloudText("T", '<a href="/x"><p>https://example.com</p><p>Important</p></a>'),
+      "T\n\nhttps://example.com\n\nImportant",
+    );
+    // The whole label must be a URL, not just its start.
+    assert.equal(
+      readAloudText("T", '<a href="/story">\n\n<p>https://example.com</p>\n\nImportant paragraph.\n\n</a>'),
+      "T\n\nhttps://example.com\n\nImportant paragraph.",
+    );
   });
 
   it("sees Say speaking through either of its speech processes, and nothing else", () => {
