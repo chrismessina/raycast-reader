@@ -2955,11 +2955,15 @@ describe("read aloud", () => {
 
     // Links nested in links: judging each label twice doubled the work at every level.
     const nested = (depth: number) => `<p>${'<a href="/x">'.repeat(depth)}word${"</a>".repeat(depth)}</p>`;
-    const timeNested = (depth: number) => {
-      const start = performance.now();
-      assert.equal(readAloudText("T", nested(depth)), "T\n\nword");
-      return performance.now() - start;
-    };
+    // The fastest of three runs, so a garbage-collection pause can't skew the ratio.
+    const timeNested = (depth: number) =>
+      Math.min(
+        ...[1, 2, 3].map(() => {
+          const start = performance.now();
+          assert.equal(readAloudText("T", nested(depth)), "T\n\nword");
+          return performance.now() - start;
+        }),
+      );
     timeNested(10); // warm up
     const shallow = timeNested(10);
     const deeper = timeNested(20);
@@ -2968,11 +2972,14 @@ describe("read aloud", () => {
     // Every enclosing link rescanned its descendants' labels: quadratic in depth times width.
     const wide = (depth: number, width: number) =>
       `<p>${'<a href="/x">'.repeat(depth)}${"<span>word </span>".repeat(width)}${"</a>".repeat(depth)}</p>`;
-    const timeWide = (depth: number, width: number) => {
-      const start = performance.now();
-      readAloudText("T", wide(depth, width));
-      return performance.now() - start;
-    };
+    const timeWide = (depth: number, width: number) =>
+      Math.min(
+        ...[1, 2, 3].map(() => {
+          const start = performance.now();
+          readAloudText("T", wide(depth, width));
+          return performance.now() - start;
+        }),
+      );
     timeWide(50, 2000); // warm up
     const narrow = timeWide(50, 2000);
     const broad = timeWide(200, 8000);
