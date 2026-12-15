@@ -1,5 +1,12 @@
 # Reader Mode Changelog
 
+## [Read Aloud and Article Cleanup] - {PR_MERGE_DATE}
+
+### Fixed
+
+- Read Aloud now reads prose that an article writes in raw HTML, and never reads out script code from a Markdown page.
+- An article body inside a paywall-styled container is no longer removed on pages that embed a large block of page data.
+
 ## [WSJ Articles] - 2026-12-15
 
 ### Fixed

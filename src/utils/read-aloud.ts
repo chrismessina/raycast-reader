@@ -1,3 +1,4 @@
+import { parseHTML } from "linkedom";
 import { marked, type Token, type Tokens } from "marked";
 import { decodeEntities } from "./markdown-source";
 
@@ -11,13 +12,13 @@ export const SAY_EXTENSION = {
 
 /**
  * What Say reads: the title as written, then the article's text, one block per paragraph, heading,
- * list item or table row. Read from the parsed Markdown rather than by stripping syntax, so a voice
- * never reads out a pipe, a tilde or a URL: code blocks and images are skipped, links read as their
- * text (a bare URL as "a link"), and table cells are joined with commas. Footnotes are skipped,
- * as a narrator would.
+ * list item or table row. Read from the rendered article rather than by stripping syntax, so a
+ * voice never reads out a pipe, a tilde or a URL: code blocks, scripts and images are skipped,
+ * links read as their text (a bare URL as "a link"), and table cells are joined with commas.
+ * Footnotes are skipped, as a narrator would.
  */
 export function readAloudText(title: string, bodyMarkdown: string): string {
-  const blocks = speakBlocks(marked.lexer(dropFootnoteDefinitions(bodyMarkdown)));
+  const blocks = speakBlocks(dropFootnoteDefinitions(bodyMarkdown));
   return [decodeEntities(title).trim(), ...blocks].filter(Boolean).join("\n\n");
 }
 
@@ -28,7 +29,7 @@ const INDENTED = /^(?: {4}|\t)/;
  * Removes each footnote definition: its "[^id]:" line and the indented lines that continue it,
  * blank lines between them included. marked has no footnotes, so left in, a definition is lexed as
  * a link definition, a paragraph or an indented code block depending on its shape. The "[^id]"
- * references left in the text are dropped by speakText.
+ * references left in the text are dropped by renderWithoutFootnotes.
  */
 function dropFootnoteDefinitions(markdown: string): string {
   const lines = markdown.split("\n");
@@ -54,70 +55,211 @@ function dropFootnoteDefinitions(markdown: string): string {
   return kept.join("\n");
 }
 
-function speakBlocks(tokens: Token[]): string[] {
-  const out: string[] = [];
-  for (const token of tokens) {
-    switch (token.type) {
-      case "heading":
-      case "paragraph":
-        out.push(speakInline(token.tokens));
-        break;
-      case "text":
-        out.push(token.tokens ? speakInline(token.tokens) : speakText(token.text));
-        break;
-      case "list":
-        for (const item of (token as Tokens.List).items) out.push(...speakBlocks(item.tokens));
-        break;
-      case "blockquote":
-        out.push(...speakBlocks(token.tokens ?? []));
-        break;
-      case "table": {
-        const table = token as Tokens.Table;
-        for (const row of [table.header, ...table.rows]) {
-          out.push(row.map((cell) => speakInline(cell.tokens).trim()).join(", "));
-        }
-        break;
-      }
-      // code, hr, html, space, def: nothing to say.
+// A footnote reference, "[^id]", with either bracket also matched as a character reference
+// (&#91; &#x5B; &lsqb; &lbrack;), since a text token's text is not decoded until linkedom parses it.
+// Entity names are case-sensitive, so no "i" flag. The id excludes "[" and "&", which start the
+// next possible reference, so a long run of openers is scanned in linear time. Accepted residual
+// (Chris, after Codex review): an id containing "&" or "[", such as [^a&amp;b], is read aloud.
+const OPEN = String.raw`(?:\[|&#0*91;|&#[xX]0*5[bB];|&lsqb;|&lbrack;)`;
+const CLOSE = String.raw`(?:\]|&#0*93;|&#[xX]0*5[dD];|&rsqb;|&rbrack;)`;
+const FOOTNOTE_REFERENCE = new RegExp(String.raw`${OPEN}\^[^\]\s&[]+${CLOSE}:?`, "g");
+
+/**
+ * The article as HTML, with its footnote references ("[^1]") removed. marked has no footnotes, so
+ * they arrive as text; they are removed from plain text tokens only, after marked has lexed links,
+ * code and escapes, so "[^x](url)", `[^x]` and \\[^x] keep theirs. The tokens are walked here
+ * rather than with marked's walkTokens option, which is quadratic in the number of tokens.
+ */
+function renderWithoutFootnotes(markdown: string): string {
+  const tokens = marked.lexer(markdown);
+  const stack: Token[] = [...tokens];
+  while (stack.length) {
+    const token = stack.pop()! as Token & {
+      tokens?: Token[];
+      items?: Tokens.ListItem[];
+      header?: Tokens.TableCell[];
+      rows?: Tokens.TableCell[][];
+    };
+    if (token.type === "text" && !token.tokens?.length) {
+      token.text = token.text.replace(FOOTNOTE_REFERENCE, "");
     }
+    // One push per child: spreading a long token list into push() overflows the call stack.
+    const children = [
+      ...(token.tokens ?? []),
+      ...(token.items ?? []).flatMap((item) => item.tokens),
+      ...(token.header ?? []).flatMap((cell) => cell.tokens),
+      ...(token.rows ?? []).flatMap((row) => row.flatMap((cell) => cell.tokens)),
+    ];
+    for (const child of children) stack.push(child);
   }
-  return out.map((block) => block.replace(/[ \t]+/g, " ").trim()).filter(Boolean);
+  return marked.parser(tokens);
+}
+
+/** Elements whose text is never spoken: code blocks, scripts and styles, and other non-prose. */
+const SILENT_TAGS = new Set([
+  "HEAD",
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "TEMPLATE",
+  "PRE",
+  "IMG",
+  "SVG",
+  "IFRAME",
+  "TEXTAREA",
+]);
+
+/** Elements that start a new spoken block. Table rows are handled on their own. */
+const BLOCK_TAGS = new Set([
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "BLOCKQUOTE",
+  "CAPTION",
+  "DD",
+  "DETAILS",
+  "DIV",
+  "DL",
+  "DT",
+  "FIGCAPTION",
+  "FIGURE",
+  "FOOTER",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HEADER",
+  "HR",
+  "LI",
+  "MAIN",
+  "NAV",
+  "OL",
+  "P",
+  "SECTION",
+  "SUMMARY",
+  "TABLE",
+  "TBODY",
+  "THEAD",
+  "TFOOT",
+  "UL",
+]);
+
+const URL_LIKE = /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|mailto:)/i;
+
+const tagOf = (node: Node) => (node as Element).tagName.toUpperCase();
+
+/** Child nodes in document order, ready to push onto a stack that pops the first child first. */
+const childrenForStack = (node: Node) => Array.from(node.childNodes).reverse();
+
+const childrenOf = (node: Node) => Array.from(node.childNodes);
+
+/**
+ * A link reads as its text, and a bare URL (or a link with no text) as "a link". The label is
+ * judged whole, even inside code. Each link restarts inlineText, so recursion depth is the depth of
+ * nested links: thousands of them, which no article has, would exhaust the stack.
+ */
+function linkText(link: Node): string {
+  const label = linkLabel(link);
+  return isUrlLabel(label) ? "a link" : label;
+}
+
+const linkLabel = (link: Node) => inlineText(childrenOf(link)).trim();
+
+/** Whether a link's whole label is a URL, or empty, so it reads as "a link". */
+const isUrlLabel = (label: string) => !label || URL_LIKE.test(label);
+
+/**
+ * The spoken text of an inline run, such as a link or a table cell. Iterative, so deeply nested
+ * markup can't exhaust the call stack. Markdown turns URLs into links, but a URL written out in
+ * raw HTML stays text and is read aloud as written.
+ */
+function inlineText(nodes: Node[]): string {
+  let text = "";
+  const stack = nodes.toReversed();
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node.nodeType === 3) {
+      text += node.nodeValue ?? "";
+      continue;
+    }
+    if (node.nodeType !== 1) continue; // comments
+    const tag = tagOf(node);
+    if (SILENT_TAGS.has(tag)) continue;
+    if (tag === "A") text += linkText(node);
+    else if (tag === "BR") text += "\n";
+    else for (const child of childrenForStack(node)) stack.push(child);
+  }
+  return text;
 }
 
 /**
- * Plain text as spoken. marked has no footnotes, so their "[^1]" references arrive as text; they
- * are dropped here, in text tokens only, so code and escaped brackets keep theirs.
+ * The article's speech, built from one DOM. The Markdown is rendered to HTML once and parsed once,
+ * so raw HTML in the article is read like the rest of it, and every text node is judged by the
+ * element it sits in: text inside a script, style or code block is never spoken, wherever marked
+ * split its HTML block. Text is decoded once by the parser and never parsed again, so an escaped
+ * "&lt;div&gt;" is read as "<div>". See
+ * docs/solutions/architecture-patterns/read-aloud-cannot-speak-raw-html-one-token-at-a-time.md.
  */
-function speakText(text: string): string {
-  return decodeEntities(text).replace(/\[\^[^\]\s]+\]:?/g, "");
-}
+function speakBlocks(markdown: string): string[] {
+  const html = renderWithoutFootnotes(markdown);
+  const { document } = parseHTML(`<!doctype html><html><head></head><body>${html}</body></html>`);
+  // Walked from the document itself, not its body: a stray </body> or </html> in the article
+  // moves the rest of it outside the body, beside it or after <html>. The empty <head> is silent.
+  const root: Node = document;
 
-function speakInline(tokens: Token[] | undefined): string {
-  return (tokens ?? []).map(speakInlineToken).join("");
-}
+  const blocks: string[] = [];
+  let current = "";
+  const flush = () => {
+    const block = current.replace(/[ \t]+/g, " ").trim();
+    if (block) blocks.push(block);
+    current = "";
+  };
 
-function speakInlineToken(token: Token): string {
-  switch (token.type) {
-    case "text":
-      return token.tokens ? speakInline(token.tokens) : speakText(token.text);
-    case "escape":
-      return token.text;
-    case "codespan":
-      return decodeEntities(token.text);
-    case "strong":
-    case "em":
-    case "del":
-      return speakInline(token.tokens);
-    case "link": {
-      const text = speakInline(token.tokens).trim();
-      return !text || /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.|mailto:)/i.test(text) ? "a link" : text;
+  // Iterative, so deeply nested markup can't exhaust the call stack. A block element is pushed
+  // twice: entering it ends the block before it, and the "end" entry ends its own.
+  const stack: ({ node: Node } | { end: true })[] = childrenForStack(root).map((node) => ({ node }));
+  while (stack.length) {
+    const entry = stack.pop()!;
+    if (!("node" in entry)) {
+      flush();
+      continue;
     }
-    case "br":
-      return "\n";
-    // image, html, checkbox: nothing to say.
-    default:
-      return "";
+    const { node } = entry;
+    if (node.nodeType !== 1) {
+      if (node.nodeType === 3) current += inlineText([node]);
+      continue;
+    }
+    const tag = tagOf(node);
+    if (SILENT_TAGS.has(tag)) continue;
+    if (tag === "A" && !isUrlLabel(linkLabel(node))) {
+      // A link reads as its contents, walked like any element so paragraphs and table rows a
+      // link wraps stay apart.
+      for (const child of childrenForStack(node)) stack.push({ node: child });
+    } else if (tag === "A" || tag === "BR" || tag === "CODE") {
+      current += inlineText([node]);
+    } else if (tag === "TR") {
+      flush();
+      const cells = Array.from((node as Element).children).filter((cell) => /^T[DH]$/.test(tagOf(cell)));
+      current = cells
+        .map((cell) =>
+          inlineText(childrenOf(cell))
+            .replace(/[ \t]+/g, " ")
+            .trim(),
+        )
+        .join(", ");
+      flush();
+    } else {
+      if (BLOCK_TAGS.has(tag)) {
+        flush();
+        stack.push({ end: true });
+      }
+      for (const child of childrenForStack(node)) stack.push({ node: child });
+    }
   }
+  flush();
+  return blocks;
 }
 
 /**

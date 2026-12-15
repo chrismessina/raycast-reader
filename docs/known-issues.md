@@ -49,7 +49,7 @@ A long non-article whose **only** tell is a visible overlay — no gating phrase
 
 ### Embedded gate elements and the 30% guard
 
-Gate containers (`article-gate`, `content-gate`, `regwall`, `piano-*`, `[data-testid*=subscribe]`, …) are stripped before extraction so their gating text can't pollute the article and trip the phrase check (`src/utils/html-cleaner.ts`). One residual: the cleaner protects any element holding more than ~30% of the page's text (so a substring-matched selector can't gut the article). A gate that alone exceeds that share is therefore left in place — but such a page is overwhelmingly a challenge/teaser we want rejected anyway, not a complete article.
+Gate containers (`article-gate`, `content-gate`, `regwall`, `piano-*`, `[data-testid*=subscribe]`, …) are stripped before extraction so their gating text can't pollute the article and trip the phrase check (`src/utils/html-cleaner.ts`). One residual: the cleaner protects any element holding more than ~30% of the page's visible text (so a substring-matched selector can't gut the article; `<script>`, `<style>`, `<noscript>` and `<template>` text is not counted, so a large inline data payload can't shrink the article's share). A gate that alone exceeds that share is therefore left in place — but such a page is overwhelmingly a challenge/teaser we want rejected anyway, not a complete article.
 
 ### `subscriber-only` and `metered` vs other barrier classes
 
